@@ -1,0 +1,21 @@
+# 1-2 的固定測試。請不要修改這個檔案。
+name: exam-check
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  exam-check:
+    if: github.repository != 'cxcxc-io/cxcxc-netops-practice' # 範本本身沒有 Dockerfile，不用跑
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: build-image
+        run: docker build --build-arg APP_VERSION=${{ github.sha }} -t exam-check .
+      - name: healthz
+        run: |
+          docker run -d --name t -p 8080:8080 exam-check
+          for i in $(seq 20); do curl -fsS http://localhost:8080/healthz && exit 0; sleep 1; done
+          docker logs t; exit 1
