@@ -21,7 +21,7 @@
 
 1. 按右上角的 **Use this template → Create a new repository**，建立自己的一份。名稱不要改，並選 **Public**，檢查程式才讀得到。
 2. 準備 Docker Hub 帳號，以及練習專用的 AWS 專案。
-3. 照作業文件安裝檢查員，在狀態頁按「開始練習」。
+3. 下載 [`inspector/cxcxc-exam-inspector.yaml`](inspector/cxcxc-exam-inspector.yaml)（打開後按右上角的下載圖示），照作業文件安裝檢查員，在狀態頁按「開始練習」。
 4. 用 Codespaces 打開自己的 repo，執行 `./start.sh`，從 1-1 開始。
 
 ## 這裡有什麼
@@ -32,6 +32,7 @@
 | `data/course.json` | 網站上顯示的課程資訊 | 1-1 和 4-4 會改 |
 | `photo/course.jpg` | 要上傳到 S3 的課程照片 | 不用 |
 | `start.sh` | 產生 1-1 要用的兩個分支 | 不用 |
+| `inspector/cxcxc-exam-inspector.yaml` | 檢查員的安裝範本，在 AWS CloudFormation 上傳 | 不用 |
 | `tools/install-trivy.sh` | 1-4 用來安裝指定版本的 Trivy | 不用 |
 | `.github/workflows/exam-check.yml` | 1-2 的固定測試 | **不可以改** |
 

@@ -1,0 +1,559 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: cxcxc skill test - inspector (status page, automatic checks, AWS Config, CloudTrail)
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Student fills in }
+        Parameters: [StudentCode, GitHubOwner, DockerHubUser]
+      - Label: { default: Set by teacher (students leave as is) }
+        Parameters: [ClassCode, Mode, StartAt, StageMinutes, PhotoKey, ExamSet]
+      - Label: { default: Change only if installation fails }
+        Parameters: [RecordIamRole, AllRegionTrail]
+    ParameterLabels:
+      StudentCode: { default: Student code }
+      GitHubOwner: { default: GitHub username }
+      DockerHubUser: { default: Docker Hub username }
+      ExamSet: { default: Exam set }
+      ClassCode: { default: Class code }
+      Mode: { default: Practice or exam }
+      StartAt: { default: Exam start time (Taipei) }
+      StageMinutes: { default: Minutes for each of the four stages }
+      PhotoKey: { default: Photo key }
+      RecordIamRole: { default: Record IAM roles in AWS Config }
+      AllRegionTrail: { default: CloudTrail covers all regions }
+
+Parameters:
+  StudentCode:
+    Type: String
+    Description: Code given by your teacher. Letters, digits and hyphens only. Do not enter your name.
+    AllowedPattern: "^[A-Za-z0-9-]{2,20}$"
+  GitHubOwner:
+    Type: String
+    Description: The account that owns your cxcxc-netops-practice repository
+    AllowedPattern: "^[A-Za-z0-9-]{1,39}$"
+  DockerHubUser:
+    Type: String
+    Description: The account that owns your cxcxc-web image
+    AllowedPattern: "^[a-z0-9_-]{2,64}$"
+  ExamSet:
+    Type: String
+    Default: ""
+    Description: Empty for practice. The teacher provides this value for the real exam.
+  ClassCode:
+    Type: String
+    Default: test
+    AllowedPattern: "^[A-Za-z0-9-]{1,20}$"
+  Mode:
+    Type: String
+    Default: practice
+    AllowedValues: [practice, exam]
+    Description: practice = you press start; exam = starts automatically at the start time
+  StartAt:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}$"
+    Description: Exam mode only, Taipei time, for example 2027-01-15T09:00
+  StageMinutes:
+    Type: String
+    Default: "120,210,90,90"
+    AllowedPattern: "^\\d+,\\d+,\\d+,\\d+$"
+  PhotoKey:
+    Type: String
+    Default: photos/course.jpg
+    AllowedPattern: "^[A-Za-z0-9._/-]+$"
+  RecordIamRole:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+  AllRegionTrail:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+
+Rules:
+  ExamNeedsStart:
+    RuleCondition: !Equals [!Ref Mode, exam]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref StartAt, ""]]
+        AssertDescription: Exam mode needs a start time
+
+Conditions:
+  WithIamRole: !Equals [!Ref RecordIamRole, "true"]
+
+Resources:
+  LogBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub
+        - cxcxc-exam-logs-${Id}
+        - Id: !Select [0, !Split ["-", !Select [2, !Split ["/", !Ref AWS::StackId]]]]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+  LogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref LogBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TrailCheckBucket
+            Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt LogBucket.Arn
+            Condition: { StringEquals: { aws:SourceArn: !Sub "arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/cxcxc-exam-trail" } }
+          - Sid: TrailWrite
+            Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub ${LogBucket.Arn}/AWSLogs/${AWS::AccountId}/*
+            Condition:
+              StringEquals:
+                s3:x-amz-acl: bucket-owner-full-control
+                aws:SourceArn: !Sub "arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/cxcxc-exam-trail"
+          - Sid: ConfigCheckBucket
+            Effect: Allow
+            Principal: { Service: config.amazonaws.com }
+            Action: [s3:GetBucketAcl, s3:ListBucket]
+            Resource: !GetAtt LogBucket.Arn
+            Condition: { StringEquals: { aws:SourceAccount: !Ref AWS::AccountId } }
+          - Sid: ConfigWrite
+            Effect: Allow
+            Principal: { Service: config.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub ${LogBucket.Arn}/AWSLogs/${AWS::AccountId}/*
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+                s3:x-amz-acl: bucket-owner-full-control
+
+  Trail:
+    Type: AWS::CloudTrail::Trail
+    DependsOn: LogBucketPolicy
+    Properties:
+      TrailName: cxcxc-exam-trail
+      S3BucketName: !Ref LogBucket
+      IsLogging: true
+      IsMultiRegionTrail: !Ref AllRegionTrail
+      IncludeGlobalServiceEvents: !Ref AllRegionTrail
+      EnableLogFileValidation: true
+      EventSelectors:
+        - ReadWriteType: WriteOnly
+          IncludeManagementEvents: true
+
+  ConfigRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: config.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns: [!Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWS_ConfigRole"]
+      Policies:
+        - PolicyName: write-log-bucket
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub ${LogBucket.Arn}/AWSLogs/${AWS::AccountId}/*
+              - Effect: Allow
+                Action: s3:GetBucketAcl
+                Resource: !GetAtt LogBucket.Arn
+  Recorder:
+    Type: AWS::Config::ConfigurationRecorder
+    Properties:
+      Name: cxcxc-exam-recorder
+      RoleARN: !GetAtt ConfigRole.Arn
+      RecordingMode: { RecordingFrequency: CONTINUOUS }
+      RecordingGroup:
+        AllSupported: false
+        ResourceTypes:
+          - AWS::EC2::VPC
+          - AWS::EC2::Subnet
+          - AWS::EC2::RouteTable
+          - AWS::EC2::InternetGateway
+          - AWS::EC2::SecurityGroup
+          - AWS::EC2::Instance
+          - AWS::S3::Bucket
+          - AWS::CloudWatch::Alarm
+          - !If [WithIamRole, "AWS::IAM::Role", !Ref AWS::NoValue]
+  DeliveryChannel:
+    Type: AWS::Config::DeliveryChannel
+    DependsOn: LogBucketPolicy
+    Properties:
+      Name: cxcxc-exam-channel
+      S3BucketName: !Ref LogBucket
+
+  InspectorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns: [!Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
+      Policies:
+        - PolicyName: inspector
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadOnly
+                Effect: Allow
+                Action:
+                  - ec2:DescribeInstances
+                  - ec2:DescribeVpcs
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeRouteTables
+                  - ec2:DescribeSecurityGroups
+                  - s3:ListAllMyBuckets
+                  - s3:GetBucketTagging
+                  - s3:GetBucketPublicAccessBlock
+                  - s3:ListBucket
+                  - iam:GetInstanceProfile
+                  - iam:GetPolicy
+                  - iam:GetPolicyVersion
+                  - iam:GetRolePolicy
+                  - iam:GetAccountSummary
+                  - iam:ListRoleTags
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListRolePolicies
+                  - iam:ListUsers
+                  - iam:ListAccessKeys
+                  - cloudwatch:DescribeAlarms
+                  - cloudwatch:DescribeAlarmHistory
+                  - cloudwatch:GetMetricStatistics
+                  - cloudwatch:ListTagsForResource
+                  - logs:DescribeMetricFilters
+                  - logs:FilterLogEvents
+                  - cloudtrail:LookupEvents
+                  - cloudtrail:GetTrailStatus
+                  - config:DescribeConfigurationRecorderStatus
+                  - config:ListDiscoveredResources
+                  - config:GetResourceConfigHistory
+                Resource: "*"
+              - Sid: OwnRecords
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource:
+                  - !Sub ${LogBucket.Arn}/state/*
+                  - !Sub ${LogBucket.Arn}/checks/*
+                  - !Sub ${LogBucket.Arn}/snapshot/*
+                  - !Sub ${LogBucket.Arn}/package/*
+              - Sid: StopRecordingAtTheEnd
+                Effect: Allow
+                Action: [cloudtrail:StopLogging, config:StopConfigurationRecorder]
+                Resource: "*"
+              - Sid: TaggedNetwork
+                Effect: Allow
+                Action: ec2:RevokeSecurityGroupIngress
+                Resource: !Sub arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:security-group/*
+                Condition: { StringEquals: { "aws:ResourceTag/cxcxc:exam": !Ref StudentCode } }
+              - Sid: TaggedRole
+                Effect: Allow
+                Action: [iam:DetachRolePolicy, iam:DeleteRolePolicy]
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/*
+                Condition: { StringEquals: { "aws:ResourceTag/cxcxc:exam": !Ref StudentCode } }
+  Inspector:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: cxcxc skill test inspector, no AI inside
+      Runtime: python3.13
+      Handler: index.handler
+      Timeout: 300
+      MemorySize: 512
+      Role: !GetAtt InspectorRole.Arn
+      Environment:
+        Variables:
+          STUDENT_CODE: !Ref StudentCode
+          CLASS_CODE: !Ref ClassCode
+          GITHUB_OWNER: !Ref GitHubOwner
+          DOCKERHUB_USER: !Ref DockerHubUser
+          EXAM_SET: !Ref ExamSet
+          MODE: !Ref Mode
+          START_AT: !Ref StartAt
+          STAGE_MINUTES: !Ref StageMinutes
+          PHOTO_KEY: !Ref PhotoKey
+          LOG_BUCKET: !Ref LogBucket
+          TRAIL_ARN: !GetAtt Trail.Arn
+          RECORDER_NAME: !Ref Recorder
+          SELF_ROLE: !Ref InspectorRole
+      Code:
+        ZipFile: |
+          import base64, zlib
+          SRC = """
+          eNrNfXubE1XW7//9KWrK43SCnfQNUCPBg9AqZ0R4mnbeM2/IyZNOKt2R7iSTSkNjzPOAioKAMCrMqCgq6uAFUEeF4eJ8l/cl6e6/5iuc31pr7127KpXu1vdy
+          DuN0kqp932uvve7Ldd3eV5/2rnzefeeTf957v/fuz93L17rXb6+8e2X1ja+6t75bef81Z9e/HHS6t/+2+t6V1aufdK/cWv3k7D/vnX1w+1z3wtfOrr3/fvyV
+          oaHujVe757/qnni/+8EHD+7+9ODOGTS3euP46rXr3Rvv//vxE92fP+p+dmntw09XLp9Z+en7la/fw8PVq/fXjn/cPfnlyrUbvbNvoCT66108ufb+Zbztvfnm
+          yg/H186+1jv9TvfsSeqnd/N899Traxf+QqM7c3Ht9bcf/Pz6g9vHe99g+Kda1dLhf947jcF1z3+B3nrnLzz4+QO87h4/s3LmeO/kmbWPT6z8+IVMEAOhJl3X
+          HaouNurNljNb9L3tW0ecSm2x2CrNjzjzRX9+oTqLL63FhRGnWh9xXvTrtRGn7o84zWKtXF/EpzfitKqL+LvUXEDptNds1pvmV6PY9IN3Te+PS57fGnFeqjYq
+          1QVvqNKsLzrlYsujJhw1EP1bGi57C62ifH2pXvOGzHDrrfqkNEBfS/Wmly7Va5XqnG5nN/+KFPGWS16jVa3XfFNsoerVWlM07KGhh5x/e/c4/nNk67CsK+9+
+          171xevXqhys3X+td/qZ7+6fuyc+xzlLuv+K/oZldzzhZxy0t438Zb7m46A4dnHlhz9TzM3hc99Ne7Ui1Wa/lXPW0sHv/nik3P7T7uV0HD/KPULn0nNdKuMFL
+          d8Rx3eTQvvhy+1SJRrNYAkh5btKJ/nvI0S//ee/DlVs/rPzjbUAdDRS/e9evdu+dXz3+6uqXX2DYu6ZnCrtmYvrRr2Q0MX3YDa1dOtP965nee6+sXXoHe9I9
+          /2337J/1z9PUzTNTB9FJrlprJZaTTqXedJadai2u12emCvv2Pv/CzNRB6np8YmxkYnxs5HH6z02m/cZCFeVG3GR+6KkXdv9uKrrmz+1/piAvsOIz07v2Phcz
+          OX5e2DX9vFrr6and+6f3TE3HFNWvCs/v2qe35sCz+2f2x5Tl54XfTf2BN2geMO2PlupLOGLpFxtz3M8ze/c/H1MTWKwgL6lqsZGqAfTnvaLfSo2j3sGp554u
+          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
+          """
+          exec(compile(zlib.decompress(base64.b64decode(SRC)).decode("utf-8"), "inspector.py", "exec"))
+  EveryMinute:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Wakes the inspector every minute
+      ScheduleExpression: rate(1 minute)
+      State: ENABLED
+      Targets:
+        - Id: inspector
+          Arn: !GetAtt Inspector.Arn
+  EveryMinutePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Inspector
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt EveryMinute.Arn
+  StatusUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !Ref Inspector
+      AuthType: NONE
+  StatusUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Inspector
+      Action: lambda:InvokeFunctionUrl
+      Principal: "*"
+      FunctionUrlAuthType: NONE
+  StatusInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Inspector
+      Action: lambda:InvokeFunction
+      Principal: "*"
+      InvokedViaFunctionUrl: true
+
+Outputs:
+  StatusPage:
+    Description: Status page. Do not share this URL.
+    Value: !GetAtt StatusUrl.FunctionUrl
+  RecordBucket:
+    Description: Log bucket. It stays after the stack is deleted; empty and delete it after hand-in.
+    Value: !Ref LogBucket
